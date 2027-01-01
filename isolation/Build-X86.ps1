@@ -18,7 +18,7 @@ function Get-WA2Toolchain {
 
 function Build-WA2Executable {
     param(
-        [Parameter(Mandatory)][ValidateSet('Probe32','LabGate32','LoaderTest32')][string]$Name,
+        [Parameter(Mandatory)][ValidateSet('Probe32','LabGate32','LoaderTest32','LowProbe32')][string]$Name,
         [Parameter(Mandatory)][string]$Directory
     )
     $ErrorActionPreference='Stop'

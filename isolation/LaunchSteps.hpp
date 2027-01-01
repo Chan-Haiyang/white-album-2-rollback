@@ -59,6 +59,13 @@ static bool ordinary(HANDLE process) {
     return read && !inBox;
 }
 
+// Optional only for the two self-built low-integrity fixtures. The lab gate
+// always uses the AppContainer path. Verify the child before it can run.
+struct LowFixture {
+    HANDLE token;
+    bool (*verify)(HANDLE process);
+};
+
 struct Child {
     HANDLE job{};
     PROCESS_INFORMATION pi{};
@@ -73,8 +80,10 @@ struct Child {
     }
     // Empty SID is permitted for the self-built control binaries only.
     bool start(const wstring& exe,wstring args,const wstring& work,std::vector<wchar_t>& env,
-               PSID sid,const wchar_t* sidText) {
+               PSID sid,const wchar_t* sidText,const LowFixture* low=nullptr) {
         if ((sid==nullptr)!=(sidText==nullptr) || env.empty()) return false;
+        if (low && (sid || !low->token || !low->verify ||
+                    (exe!=work+L"\\LowProbe32.exe" && exe!=work+L"\\Fixed.exe"))) return false;
         const DWORD count=sid?2:1;
         SIZE_T needed=0;
         BOOL sizeResult=InitializeProcThreadAttributeList(nullptr,count,0,&needed);
@@ -110,16 +119,22 @@ struct Child {
         si.StartupInfo.cb=sizeof(si);
         si.lpAttributeList=attrs;
         const DWORD flags=EXTENDED_STARTUPINFO_PRESENT|CREATE_UNICODE_ENVIRONMENT|CREATE_SUSPENDED|CREATE_NO_WINDOW;
-        if (!CreateProcessW(exe.c_str(),args.data(),nullptr,nullptr,FALSE,flags,env.data(),
-                            work.c_str(),&si.StartupInfo,&pi)) {
+        BOOL created=low
+            ? CreateProcessAsUserW(low->token,exe.c_str(),args.data(),nullptr,nullptr,FALSE,
+                                   flags,env.data(),work.c_str(),&si.StartupInfo,&pi)
+            : CreateProcessW(exe.c_str(),args.data(),nullptr,nullptr,FALSE,flags,env.data(),
+                             work.c_str(),&si.StartupInfo,&pi);
+        const char* api=low?"CreateProcessAsUserW":"CreateProcessW";
+        if (!created) {
             createError=GetLastError();
-            printf("  CreateProcessW FAILED win32=%lu\n",createError);
+            printf("  %s FAILED win32=%lu\n",api,createError);
             return false;
         }
-        printf("  CreateProcessW ok\n");
+        printf("  %s ok\n",api);
         BOOL inJob=FALSE;
         if (!checked("IsProcessInJob",IsProcessInJob(pi.hProcess,job,&inJob)!=FALSE)) return false;
-        if (!inJob || !(sid?correctToken(sidText,pi.hProcess):ordinary(pi.hProcess))) {
+        if (!inJob || !(sid?correctToken(sidText,pi.hProcess):ordinary(pi.hProcess)) ||
+            (low && !low->verify(pi.hProcess))) {
             printf("  job/token validation FAILED\n"); return false;
         }
         wchar_t image[MAX_PATH]{};

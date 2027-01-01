@@ -17,14 +17,15 @@ if (!$IsWindows -or ![Environment]::Is64BitOperatingSystem) {throw 'Windows x64 
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('SourceCheck-'+[guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
 try {
-    foreach ($name in @('Probe32','LabGate32','LoaderTest32')) {
+    foreach ($name in @('Probe32','LabGate32','LoaderTest32','LowProbe32')) {
         Build-WA2Executable -Name $name -Directory $temp
         Write-Output "$name compiled as x86."
     }
     Build-WA2LoaderFixtures -Directory $temp
 } finally {
     foreach ($file in @('Probe32.obj','Probe32.exe','LabGate32.obj','LabGate32.exe',
-                        'LoaderTest32.obj','LoaderTest32.exe','Empty32.obj','Dynamic.exe','Reloc.exe','Fixed.exe')) {
+                        'LoaderTest32.obj','LoaderTest32.exe','LowProbe32.obj','LowProbe32.exe',
+                        'Empty32.obj','Dynamic.exe','Reloc.exe','Fixed.exe')) {
         [IO.File]::Delete((Join-Path $temp $file))
     }
     [IO.Directory]::Delete($temp,$false)
