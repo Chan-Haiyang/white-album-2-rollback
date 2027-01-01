@@ -1,0 +1,17 @@
+# Publish by explicit selection. Keep local notes, backups, game files,
+# per-machine configuration and build output out of the index.
+*
+!/.gitignore
+!/README.md
+!/SECURITY.md
+!/isolation/
+!/isolation/*.ps1
+!/isolation/*.cpp
+!/isolation/*.hpp
+!/tools/
+!/tools/WA2-Snapshot.ps1
+!/tools/README.md
+!/tests/
+!/tests/Test-Source.ps1
+*.local.*
+*.private.*
