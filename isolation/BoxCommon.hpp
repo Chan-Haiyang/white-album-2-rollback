@@ -1,37 +1,12 @@
 // Shared x86 AppContainer checks. This header never starts a process.
 #pragma once
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#define UNICODE
-#define _UNICODE
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
-#include <sddl.h>
-#include <aclapi.h>
-#include <shlobj.h>
-#include <userenv.h>
-#include <cstdio>
-#include <string>
-#include <vector>
+#include "ProcessCommon.hpp"
 
-using std::wstring;
 constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 constexpr DWORD verified = 0x20000000;
 constexpr wchar_t app[] = L"\\Probe32.exe";
 constexpr wchar_t sub[] = L"\\Documents";
 constexpr wchar_t leaf[] = L"\\Leaf\\WHITE ALBUM2";
-
-static wstring module() {
-    wchar_t name[MAX_PATH]{};
-    DWORD n = GetModuleFileNameW(nullptr, name, MAX_PATH);
-    return n && n < MAX_PATH ? wstring(name) : L"";
-}
-
-static bool plainDirectory(const wstring& p) {
-    DWORD v = GetFileAttributesW(p.c_str());
-    return v != INVALID_FILE_ATTRIBUTES && (v & FILE_ATTRIBUTE_DIRECTORY) &&
-           !(v & FILE_ATTRIBUTE_REPARSE_POINT);
-}
 
 // A handle request only. No CREATE, TRUNCATE, DELETE_ON_CLOSE, read or write
 // operation is used for existing directories outside the fixture.
@@ -47,26 +22,6 @@ static bool noChanges(const wstring& dir) {
                     DWORD(FILE_DELETE_CHILD), DWORD(DELETE), DWORD(WRITE_DAC)})
         if (!denied(dir,r)) return false;
     return true;
-}
-
-static bool correctToken(const wchar_t* expected,HANDLE process=GetCurrentProcess()) {
-    HANDLE token{};
-    if (!OpenProcessToken(process,TOKEN_QUERY,&token)) return false;
-    DWORD inBox{}, size{};
-    alignas(void*) BYTE identity[1024]{}, groups[4096]{};
-    bool ok = GetTokenInformation(token,TokenIsAppContainer,&inBox,sizeof(inBox),&size)
-        && inBox == 1
-        && GetTokenInformation(token,TokenAppContainerSid,identity,sizeof(identity),&size)
-        && GetTokenInformation(token,TokenCapabilities,groups,sizeof(groups),&size)
-        && reinterpret_cast<TOKEN_GROUPS*>(groups)->GroupCount == 0;
-    CloseHandle(token);
-    if (!ok) return false;
-    PSID sid{};
-    if (!ConvertStringSidToSidW(expected,&sid)) return false;
-    PSID actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(identity)->TokenAppContainer;
-    ok = actual && EqualSid(sid,actual);
-    LocalFree(sid);
-    return ok;
 }
 
 static bool registryDenied() {

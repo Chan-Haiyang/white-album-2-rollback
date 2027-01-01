@@ -123,20 +123,7 @@ function Invoke-LabPhase {
     }
 }
 
-if (!('WA2LabProfile' -as [type])) {
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class WA2LabProfile {
-    [DllImport("userenv.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
-    public static extern int CreateAppContainerProfile(string name,string title,string description,IntPtr caps,uint count,out IntPtr sid);
-    [DllImport("userenv.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
-    public static extern int DeleteAppContainerProfile(string name);
-    [DllImport("advapi32.dll",ExactSpelling=true)]
-    public static extern IntPtr FreeSid(IntPtr sid);
-}
-'@
-}
+. (Join-Path $PSScriptRoot 'AppContainerApi.ps1')
 Assert-LabLayout
 $prior=@(Get-LabInventory $docs)
 if (($Stage -eq 'Title' -or $Stage -eq 'Check') -and $prior.Count) {throw 'Empty storage required.'}

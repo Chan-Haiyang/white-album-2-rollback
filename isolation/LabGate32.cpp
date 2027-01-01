@@ -4,7 +4,7 @@
 #include <audiopolicy.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
-#include <tlhelp32.h>
+#include "LaunchSteps.hpp"
 using Microsoft::WRL::ComPtr;
 
 static constexpr wchar_t selfName[]=L"\\LabGate32.exe";
@@ -114,62 +114,19 @@ static bool measure(DWORD pid,float& peak) {
     return found;
 }
 
-static bool idle() {
-    HANDLE s=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
-    if (s==INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W e{};
-    e.dwSize=sizeof(e);
-    bool ok=Process32FirstW(s,&e)!=FALSE;
-    if (ok) {
-        do { if (!_wcsnicmp(e.szExeFile,L"WA2",3)) {ok=false;break;} } while (Process32NextW(s,&e));
-        if (GetLastError()!=ERROR_NO_MORE_FILES) ok=false;
-    }
-    CloseHandle(s);
-    return ok;
-}
-
 static DWORD launch(const wstring& root,PSID sid,const wchar_t* sidText,const wstring& host,
                     std::vector<wchar_t>& env,bool actual,bool sta,DWORD timeout) {
     const wstring exe=root+(actual?gameName:selfName);
     const wstring work=root+L"\\Game";
     wstring args=L"\""+exe+L"\"";
     if (!actual) args+=L" --check "+wstring(sidText)+L" \""+host+L"\" "+(sta?L"sta":L"none");
-    SECURITY_CAPABILITIES caps{};
-    caps.AppContainerSid=sid;
-    SIZE_T needed=0;
-    InitializeProcThreadAttributeList(nullptr,2,0,&needed);
-    if (!needed) return 20;
-    std::vector<BYTE> buffer(needed);
-    auto attrs=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
-    if (!InitializeProcThreadAttributeList(attrs,2,0,&needed)) return 21;
-    STARTUPINFOEXW si{};
-    si.StartupInfo.cb=sizeof(si);
-    si.lpAttributeList=attrs;
-    PROCESS_INFORMATION pi{};
-    HANDLE job=CreateJobObjectW(nullptr,nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
-    lim.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    lim.BasicLimitInformation.ActiveProcessLimit=1;
-    const DWORD flags=EXTENDED_STARTUPINFO_PRESENT|CREATE_UNICODE_ENVIRONMENT|CREATE_SUSPENDED|CREATE_NO_WINDOW;
-    bool created=job && SetInformationJobObject(job,JobObjectExtendedLimitInformation,&lim,sizeof(lim)) &&
-        UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,&caps,sizeof(caps),nullptr,nullptr) &&
-        UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&job,sizeof(job),nullptr,nullptr) &&
-        idle() && CreateProcessW(exe.c_str(),args.data(),nullptr,nullptr,FALSE,flags,env.data(),work.c_str(),&si.StartupInfo,&pi);
-    DWORD error=GetLastError();
-    DeleteProcThreadAttributeList(attrs);
-    if (!created) {
-        if (job) CloseHandle(job);
-        printf("Creation stopped, Windows code %lu\n",error);
-        return 22;
-    }
-    BOOL inJob=FALSE;
-    wchar_t running[MAX_PATH]{};
-    DWORD chars=MAX_PATH;
-    bool safe=IsProcessInJob(pi.hProcess,job,&inJob) && inJob && correctToken(sidText,pi.hProcess) &&
-        QueryFullProcessImageNameW(pi.hProcess,0,running,&chars) && exe==running;
-    bool started=safe && ResumeThread(pi.hThread)==1;
-    CloseHandle(pi.hThread);
-    if (started && actual) {
+    // This path must always run inside the verified container.
+    if (!sid || !sidText) return 20;
+    printf("Launching %s\n",actual?"copy":(sta?"STA preflight":"no-init preflight"));
+    launchsteps::Child child;
+    if (!child.start(exe,args,work,env,sid,sidText)) return 22;
+    const auto& pi=child.pi;
+    if (actual) {
         printf("TEST COPY PID=%lu, identity and job verified\n",pi.dwProcessId);
         fflush(stdout);
     }
@@ -177,26 +134,23 @@ static DWORD launch(const wstring& root,PSID sid,const wchar_t* sidText,const ws
     DWORD wait=WAIT_FAILED;
     float peak=0;
     bool metered=false;
-    if (started) {
-        do {
-            wait=WaitForSingleObject(pi.hProcess,actual?250:100);
-            if (actual && wait==WAIT_TIMEOUT && peak==0) {
-                metered=measure(pi.dwProcessId,peak)||metered;
-                if (peak>0) {printf("Child audio signal detected, peak=%.5f\n",peak);fflush(stdout);}
-            }
-        } while (wait==WAIT_TIMEOUT && GetTickCount64()-begin<timeout);
-    }
+    do {
+        wait=WaitForSingleObject(pi.hProcess,actual?250:100);
+        if (wait==WAIT_FAILED) launchsteps::checked("WaitForSingleObject",false);
+        if (actual && wait==WAIT_TIMEOUT && peak==0) {
+            metered=measure(pi.dwProcessId,peak)||metered;
+            if (peak>0) {printf("Child audio signal detected, peak=%.5f\n",peak);fflush(stdout);}
+        }
+    } while (wait==WAIT_TIMEOUT && GetTickCount64()-begin<timeout);
     if (wait!=WAIT_OBJECT_0) {
         // Only this launcher's private, one-process job is ever stopped.
-        TerminateJobObject(job,ERROR_TIMEOUT);
+        launchsteps::checked("TerminateJobObject",TerminateJobObject(child.job,ERROR_TIMEOUT)!=FALSE);
         WaitForSingleObject(pi.hProcess,5000);
     }
     DWORD exit=0;
-    bool done=GetExitCodeProcess(pi.hProcess,&exit) && wait==WAIT_OBJECT_0;
-    CloseHandle(pi.hProcess);
-    CloseHandle(job);
-    printf("%s started=%d normalWait=%d exit=%lu elapsed=%llums",
-           actual?"copy":(sta?"STA":"no-init"),int(started),int(done),exit,GetTickCount64()-begin);
+    bool done=launchsteps::checked("GetExitCodeProcess",GetExitCodeProcess(pi.hProcess,&exit)!=FALSE) && wait==WAIT_OBJECT_0;
+    printf("%s started=1 normalWait=%d exit=%lu elapsed=%llums",
+           actual?"copy":(sta?"STA":"no-init"),int(done),exit,GetTickCount64()-begin);
     if (actual) printf(" meter=%d nonzero=%d",int(metered),int(peak>0));
     printf("\n"); fflush(stdout);
     if (!done || exit!=(actual?0:pass)) return 23;
@@ -218,6 +172,8 @@ int wmain(int argc,wchar_t** argv) {
     if (!profilequery::environment(root+L"\\Profile",env)) return 34;
     PSID sid{};
     if (!ConvertStringSidToSidW(argv[2],&sid)) return 35;
+    launchsteps::Policy policy;
+    policy.read("lab-parent");
     DWORD rc=0;
     for(bool sta:{false,true}) {
         rc=launch(root,sid,argv[2],host,env,false,sta,30000);
@@ -226,6 +182,7 @@ int wmain(int argc,wchar_t** argv) {
     if (!rc && !DeleteFileW((root+L"\\checks.txt").c_str())) rc=36;
     if (!rc && stage!=L"Check") {
         HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        printf("CoInitializeEx hr=0x%08lX\n",co);
         rc=launch(root,sid,argv[2],host,env,true,false,stage==L"Title"?240000:600000);
         if (SUCCEEDED(co)) CoUninitialize();
     }

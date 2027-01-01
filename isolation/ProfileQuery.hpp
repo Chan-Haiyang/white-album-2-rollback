@@ -18,28 +18,6 @@ static wstring profileRoot(const wstring& base,Mode m) {
     return m==Mode::Interrupted ? base+paircheck::lateRoot : base;
 }
 
-// Copy the existing Unicode block in its original order, including the hidden
-// per-drive variables. Only replace the value of the one USERPROFILE entry.
-static bool environment(const wstring& base, std::vector<wchar_t>& block) {
-    constexpr wchar_t key[] = L"USERPROFILE=";
-    LPWCH all = GetEnvironmentStringsW();
-    if (!all) return false;
-    unsigned count = 0;
-    for (auto p = all; *p; p += wcslen(p) + 1) {
-        wstring entry(p);
-        if (!_wcsnicmp(p,key,_countof(key)-1)) {
-            entry.resize(_countof(key)-1);
-            entry += base;
-            ++count;
-        }
-        block.insert(block.end(),entry.begin(),entry.end());
-        block.push_back(0);
-    }
-    FreeEnvironmentStringsW(all);
-    block.push_back(0);
-    return count == 1;
-}
-
 enum Location : DWORD { Unknown, Denied, Host, Fixture, Other, ConversionError };
 static Location lookup(int flags,const wstring& host,const wstring& target,wstring* exact=nullptr) {
     PIDLIST_ABSOLUTE id = nullptr;
